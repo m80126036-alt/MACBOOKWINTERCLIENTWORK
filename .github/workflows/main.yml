@@ -1,101 +1,83 @@
 
-name: Build Mac App
+name: Build Winter Client ARM64
 
 on:
-  push:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
 
 permissions:
   contents: read
 
+concurrency:
+  group: winter-client-arm64
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: Build macOS (${{ matrix.rid }})
+    name: Build macOS ARM64 App
     runs-on: macos-latest
     timeout-minutes: 45
 
-    strategy:
-      fail-fast: false
-      matrix:
-        rid:
-          - osx-arm64
-          - osx-x64
-
     steps:
-      - name: Checkout
+      - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Setup .NET 8
+      - name: Install .NET 8
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
-      - name: Locate project
+      - name: Find project
+        shell: bash
+        run: |
+          set -e
+          PROJECT=$(find . -name "WinterClient.csproj" \
+            -not -path "*/.git/*" -print -quit)
+
+          if [ -z "$PROJECT" ]; then
+            echo "::error::WinterClient.csproj not found."
+            exit 1
+          fi
+
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          echo "Found: $PROJECT"
+
+      - name: Restore
+        run: dotnet restore "$PROJECT" -r osx-arm64
+
+      - name: Publish ARM64
+        run: |
+          dotnet publish "$PROJECT" \
+            --configuration Release \
+            --runtime osx-arm64 \
+            --self-contained true \
+            -p:UseAppHost=true \
+            -p:AssemblyName=WinterClient \
+            -p:DebugType=None \
+            -p:DebugSymbols=false \
+            --output "${{ github.workspace }}/publish"
+
+      - name: Create app bundle
         shell: bash
         run: |
           set -e
 
-          PROJ="$(find . -type f -name 'WinterClient.csproj' \
-            -not -path './.git/*' -print -quit)"
-
-          if [ -z "$PROJ" ]; then
-            echo "Project not found. Checking ZIP files..."
-
-            mkdir -p unz
-
-            find . -type f -name '*.zip' \
-              -not -path './.git/*' \
-              -exec unzip -oq {} -d unz \;
-
-            PROJ="$(find . -type f -name 'WinterClient.csproj' \
-              -not -path './.git/*' -print -quit)"
-          fi
-
-          if [ -z "$PROJ" ]; then
-            echo "::error::WinterClient.csproj was not found."
-            find . -not -path './.git/*' | head -100
-            exit 1
-          fi
-
-          echo "PROJ=$PROJ" >> "$GITHUB_ENV"
-          echo "Found project: $PROJ"
-
-      - name: Restore dependencies
-        run: dotnet restore "$PROJ" -r ${{ matrix.rid }}
-
-      - name: Publish macOS application
-        run: |
-          dotnet publish "$PROJ" \
-            -c Release \
-            -r ${{ matrix.rid }} \
-            --self-contained true \
-            -p:UseAppHost=true \
-            -p:AssemblyName=WinterClient \
-            -p:DebugType=none \
-            -p:DebugSymbols=false \
-            -o out
-
-      - name: Verify executable
-        run: |
-          if [ ! -f "out/WinterClient" ]; then
-            echo "::error::WinterClient executable was not generated."
-            echo "Publish directory contents:"
-            ls -la out
-            exit 1
-          fi
-
-          chmod +x out/WinterClient
-
-      - name: Create macOS app bundle
-        run: |
-          set -e
-
           APP="WinterClient.app"
-
           mkdir -p "$APP/Contents/MacOS"
           mkdir -p "$APP/Contents/Resources"
 
-          cp -R out/. "$APP/Contents/MacOS/"
+          cp -R publish/. "$APP/Contents/MacOS/"
+
+          if [ ! -f "$APP/Contents/MacOS/WinterClient" ]; then
+            echo "::error::WinterClient executable not found."
+            ls -la "$APP/Contents/MacOS"
+            exit 1
+          fi
+
+          chmod +x "$APP/Contents/MacOS/WinterClient"
 
           cat > "$APP/Contents/Info.plist" <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -104,28 +86,20 @@ jobs:
           <dict>
               <key>CFBundleName</key>
               <string>Winter Client</string>
-
               <key>CFBundleDisplayName</key>
               <string>Winter Client</string>
-
               <key>CFBundleIdentifier</key>
               <string>com.winter.client</string>
-
               <key>CFBundleExecutable</key>
               <string>WinterClient</string>
-
               <key>CFBundlePackageType</key>
               <string>APPL</string>
-
               <key>CFBundleVersion</key>
               <string>1.0.0</string>
-
               <key>CFBundleShortVersionString</key>
               <string>1.0.0</string>
-
               <key>LSMinimumSystemVersion</key>
-              <string>11.0</string>
-
+              <string>12.0</string>
               <key>NSHighResolutionCapable</key>
               <true/>
           </dict>
@@ -133,21 +107,14 @@ jobs:
           PLIST
 
           plutil -lint "$APP/Contents/Info.plist"
-
           codesign --force --deep --sign - "$APP"
 
-          ditto -c -k --sequesterRsrc --keepParent \
-            "$APP" "WinterClient-${{ matrix.rid }}.zip"
+          file "$APP/Contents/MacOS/WinterClient"
 
-      - name: Verify ZIP
-        run: |
-          test -f "WinterClient-${{ matrix.rid }}.zip"
-          unzip -t "WinterClient-${{ matrix.rid }}.zip"
-
-      - name: Upload macOS application
+      - name: Upload ARM64 app
         uses: actions/upload-artifact@v4
         with:
-          name: WinterClient-mac-${{ matrix.rid }}
-          path: WinterClient-${{ matrix.rid }}.zip
+          name: WinterClient-macOS-ARM64
+          path: WinterClient.app/
           if-no-files-found: error
           retention-days: 14
